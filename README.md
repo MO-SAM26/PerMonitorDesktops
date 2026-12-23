@@ -72,7 +72,7 @@ The app only hides windows — it never closes them. You can't lose a window:
 
 - **Exit**, **Pause** and **Show all hidden windows** bring every window back.
 - If the app crashes or is killed, it saved the list of hidden windows; just start it again and it restores them.
-- If you unplug a monitor, that monitor's hidden windows come back automatically.
+- If a monitor is unplugged or goes to sleep, its hidden windows come back so you can reach them; when the monitor returns, its desktops are rebuilt.
 - Signing out / shutting down restores everything first.
 
 Settings live in `%APPDATA%\PerMonitorDesktops\settings.json`; the hidden-window list (only while windows are hidden) and any error log live in `%LOCALAPPDATA%\PerMonitorDesktops\`.
@@ -82,7 +82,8 @@ Settings live in `%APPDATA%\PerMonitorDesktops\settings.json`; the hidden-window
 - The touchpad 4-finger swipe and Task View still switch Windows' own desktops on all monitors (those can't be intercepted). Use the keyboard shortcuts.
 - Windows of apps running **as administrator** can't be hidden by a normal app. Run Per-Monitor Desktops as administrator too if you need that.
 - Desktops are per session: after a reboot every monitor starts on Desktop 1.
-- A few apps re-show themselves when they get a notification; they'll then simply appear on the current desktop.
+- If an app brings one of its hidden windows forward (e.g. you click a link and the browser is on Desktop 2), that monitor switches to the desktop the window is on, like macOS.
+- While an **administrator** window is active, Windows does not send its key presses to normal apps, so the shortcut falls back to Windows' own switching.
 
 ## Build from source
 
@@ -105,6 +106,10 @@ Code tour:
 | `src/TrayApp.cs` | Tray icon, menu, wiring |
 | `src/Overlay.cs` | The "Desktop N" indicator |
 | `src/Settings.cs` | Settings file and Start-with-Windows |
+
+## Tests
+
+`dotnet run --project tests` runs live tests with their own throwaway windows. They briefly move the mouse and press the shortcuts.
 
 ## Contributing
 

@@ -18,12 +18,30 @@ internal sealed class KeyboardHook : IDisposable
     private readonly HashSet<uint> _swallowed = new();
     private IntPtr _hook;
 
+    // The hook runs on its own thread. Windows drops a hook that answers too slowly and then does its
+    // own switch on every monitor, so it must never wait for the rest of the app.
+    private readonly Thread _thread;
+    private ApplicationContext? _loop;
+
     public KeyboardHook()
     {
         _proc = Callback;
-        _hook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, Native.GetModuleHandle(null), 0);
-        if (_hook == IntPtr.Zero)
-            throw new InvalidOperationException($"Could not install keyboard hook (error {Marshal.GetLastWin32Error()}).");
+        int error = 0;
+        using var ready = new ManualResetEventSlim();
+        _thread = new Thread(() =>
+        {
+            _hook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, Native.GetModuleHandle(null), 0);
+            if (_hook == IntPtr.Zero) error = Marshal.GetLastWin32Error();
+            _loop = new ApplicationContext();
+            ready.Set();
+            if (error != 0) return;
+            Application.Run(_loop);
+            Native.UnhookWindowsHookEx(_hook);
+        }) { IsBackground = true, Name = "keyboard hook", Priority = ThreadPriority.Highest };
+        _thread.SetApartmentState(ApartmentState.STA);
+        _thread.Start();
+        ready.Wait();
+        if (error != 0) throw new InvalidOperationException($"Could not install keyboard hook (error {error}).");
     }
 
     private IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -41,12 +59,17 @@ internal sealed class KeyboardHook : IDisposable
             {
                 if (down)
                 {
-                    // Auto-repeat of a key we already swallowed: keep swallowing, don't repeat the action.
-                    if (_swallowed.Contains(k.vkCode)) return 1;
-
                     bool win = Native.KeyDown(Native.VK_LWIN) || Native.KeyDown(Native.VK_RWIN);
                     bool ctrl = Native.KeyDown(Native.VK_CONTROL);
                     bool alt = Native.KeyDown(Native.VK_MENU);
+
+                    if (_swallowed.Contains(k.vkCode))
+                    {
+                        // Auto-repeat of a key we already handled. If the modifiers are gone we missed a
+                        // key-up (lock screen, UAC prompt): let the key work normally again.
+                        if (win && ctrl) return 1;
+                        _swallowed.Remove(k.vkCode);
+                    }
                     if (win && ctrl && !alt)
                     {
                         bool shift = Native.KeyDown(Native.VK_SHIFT);
@@ -71,10 +94,7 @@ internal sealed class KeyboardHook : IDisposable
 
     public void Dispose()
     {
-        if (_hook != IntPtr.Zero)
-        {
-            Native.UnhookWindowsHookEx(_hook);
-            _hook = IntPtr.Zero;
-        }
+        _loop?.ExitThread();
+        _thread.Join(1000);
     }
 }

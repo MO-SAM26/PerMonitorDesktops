@@ -21,7 +21,9 @@ internal static class Native
     public const int GWL_EXSTYLE = -20;
     public const long WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x08000000;
     public const uint GW_OWNER = 4;
-    public const uint GA_ROOT = 2;
+    public const uint GA_ROOT = 2, GA_ROOTOWNER = 3;
+    public const uint EVENT_SYSTEM_FOREGROUND = 3, WINEVENT_OUTOFCONTEXT = 0;
+    public const uint SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_ASYNCWINDOWPOS = 0x4000;
     public const int DWMWA_CLOAKED = 14;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -103,12 +105,6 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
-    public static extern bool BringWindowToTop(IntPtr hWnd);
-    [DllImport("user32.dll")]
-    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-    [DllImport("kernel32.dll")]
-    public static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr hIcon);
 
     [DllImport("dwmapi.dll")]
@@ -118,6 +114,27 @@ internal static class Native
     public static extern IntPtr MonitorFromPoint(Point pt, uint dwFlags);
     [DllImport("shcore.dll")]
     public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint thread, uint flags);
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool EnumDisplayDevices(string? device, uint index, ref DISPLAY_DEVICE d, uint flags);
 
     public static bool KeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
@@ -143,21 +160,26 @@ internal static class Native
         SendInput(2, inputs, Marshal.SizeOf<INPUT>());
     }
 
-    /// <summary>Brings a window to the front even though this app is not the foreground app.</summary>
+    /// <summary>
+    /// Brings a window to the front. The dummy tap makes this process the last one to send input,
+    /// which is what Windows requires. (Attaching to the other app's input queue also works, but
+    /// freezes us whenever that app is frozen.)
+    /// </summary>
     public static void ForceForeground(IntPtr hWnd)
     {
-        var fg = GetForegroundWindow();
-        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
-        uint me = GetCurrentThreadId();
-        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
-        try
+        if (GetForegroundWindow() == hWnd) return;
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            BringWindowToTop(hWnd);
-            SetForegroundWindow(hWnd);
+            // Typing at the same moment can make Windows refuse; a second try then succeeds.
+            TapDummyKey();
+            if (SetForegroundWindow(hWnd)) return;
+            Thread.Sleep(5);
         }
-        finally
-        {
-            if (attached) AttachThreadInput(me, fgThread, false);
-        }
+    }
+
+    public static string? MonitorDeviceId(string deviceName)
+    {
+        var d = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+        return EnumDisplayDevices(deviceName, 0, ref d, 1) && !string.IsNullOrEmpty(d.DeviceID) ? d.DeviceID : null;
     }
 }

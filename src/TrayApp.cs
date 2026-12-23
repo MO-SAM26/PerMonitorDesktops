@@ -13,6 +13,9 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Overlay _overlay = new();
     private readonly Control _ui = new();
     private readonly System.Windows.Forms.Timer _iconTimer = new() { Interval = 400 };
+    // Monitors blink in and out while waking up or docking; wait until that has settled.
+    private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 2500 };
+    private bool _warnedAdmin;
     private IntPtr _iconHandle;
     private string _iconKey = "";
     private bool _paused;
@@ -21,6 +24,14 @@ internal sealed class TrayApp : ApplicationContext
     {
         _ = _ui.Handle; // create a handle so we can BeginInvoke onto the UI thread
         _manager = new DesktopManager(_settings);
+        _manager.FollowedWindow += s => { ShowOverlay(s); UpdateIcon(force: true); };
+        _manager.WindowRefused += WarnAboutAdminApps;
+        _displayTimer.Tick += (_, _) =>
+        {
+            _displayTimer.Stop();
+            _manager.OnDisplaysChanged();
+            UpdateIcon(force: true);
+        };
 
         _tray = new NotifyIcon { Visible = true, ContextMenuStrip = new ContextMenuStrip() };
         _tray.ContextMenuStrip.Opening += (_, _) => BuildMenu();
@@ -89,28 +100,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (!_settings.ShowOverlay) return;
         int desktop = _manager.CurrentDesktop(screen);
-        // Windows on screen right now = whatever isn't hidden; approximate "empty" from bookkeeping.
-        int visible = CountVisibleOn(screen);
-        _overlay.ShowFor(screen, desktop, _manager.DesktopCount, visible);
-    }
-
-    private static int CountVisibleOn(Screen screen)
-    {
-        // Rough count only used for the "empty" hint in the overlay.
-        int n = 0;
-        Native.EnumWindows((h, _) =>
-        {
-            if (Native.IsWindowVisible(h) && !Native.IsIconic(h) && Native.GetWindowTextLength(h) > 0
-                && Native.GetWindow(h, Native.GW_OWNER) == IntPtr.Zero && !Native.IsCloaked(h)
-                && ((long)Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE) & Native.WS_EX_TOOLWINDOW) == 0
-                && Screen.FromHandle(h).DeviceName == screen.DeviceName)
-            {
-                var cls = Native.ClassName(h);
-                if (cls is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")) n++;
-            }
-            return true;
-        }, IntPtr.Zero);
-        return n;
+        _overlay.ShowFor(screen, desktop, _manager.DesktopCount, _manager.IsEmpty(screen));
     }
 
     private static Screen CursorScreen() => Screen.FromPoint(Cursor.Position);
@@ -267,7 +257,16 @@ internal sealed class TrayApp : ApplicationContext
     // ------------------------------------------------------------------ lifecycle
 
     private void OnDisplaysChanged(object? sender, EventArgs e) =>
-        _ui.BeginInvoke(() => { _manager.OnDisplaysChanged(); UpdateIcon(force: true); });
+        _ui.BeginInvoke(() => { _displayTimer.Stop(); _displayTimer.Start(); });
+
+    private void WarnAboutAdminApps()
+    {
+        if (_warnedAdmin) return;
+        _warnedAdmin = true;
+        _tray.ShowBalloonTip(5000, "One window could not be switched",
+            "It belongs to an app running as administrator. To include it, run Per-Monitor Desktops as administrator too.",
+            ToolTipIcon.Warning);
+    }
 
     private void OnSessionEnding(object? sender, SessionEndingEventArgs e) => _manager.RestoreAll();
 
@@ -281,6 +280,8 @@ internal sealed class TrayApp : ApplicationContext
     {
         _manager.RestoreAll();
         _hook.Dispose();
+        _manager.Dispose();
+        _displayTimer.Dispose();
         SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
         _iconTimer.Dispose();

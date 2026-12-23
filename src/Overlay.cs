@@ -7,7 +7,8 @@ internal sealed class Overlay : Form
 {
     private readonly System.Windows.Forms.Timer _hideTimer = new() { Interval = 700 };
     private readonly System.Windows.Forms.Timer _fadeTimer = new() { Interval = 15 };
-    private int _desktop, _count, _windows;
+    private int _desktop, _count;
+    private bool _empty;
     private float _scale = 1f;
 
     public Overlay()
@@ -18,12 +19,21 @@ internal sealed class Overlay : Form
         TopMost = true;
         BackColor = Color.FromArgb(32, 32, 32);
         DoubleBuffered = true;
+        AutoScaleMode = AutoScaleMode.None;
         _hideTimer.Tick += (_, _) => { _hideTimer.Stop(); _fadeTimer.Start(); };
         _fadeTimer.Tick += (_, _) =>
         {
             Opacity -= 0.08;
             if (Opacity <= 0.05) { _fadeTimer.Stop(); Hide(); }
         };
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        // We size ourselves for the target monitor; don't let Windows rescale us again when moving
+        // between monitors with different scaling (WM_DPICHANGED).
+        if (m.Msg == 0x02E0) return;
+        base.WndProc(ref m);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -39,9 +49,9 @@ internal sealed class Overlay : Form
         }
     }
 
-    public void ShowFor(Screen screen, int desktop, int count, int windows)
+    public void ShowFor(Screen screen, int desktop, int count, bool empty)
     {
-        _desktop = desktop; _count = count; _windows = windows;
+        _desktop = desktop; _count = count; _empty = empty;
 
         var center = new Point(screen.Bounds.Left + screen.Bounds.Width / 2, screen.Bounds.Top + screen.Bounds.Height / 2);
         _scale = 1f;
@@ -83,13 +93,13 @@ internal sealed class Overlay : Form
             x += dot + gap;
         }
 
-        if (_windows == 0)
+        if (_empty)
         {
             using var small = new Font("Segoe UI", 12f * _scale, GraphicsUnit.Pixel);
-            const string empty = "empty";
-            var s = g.MeasureString(empty, small);
+            const string label = "empty";
+            var s = g.MeasureString(label, small);
             using var grey = new SolidBrush(Color.FromArgb(150, 150, 150));
-            g.DrawString(empty, small, grey, (Width - s.Width) / 2, 78 * _scale);
+            g.DrawString(label, small, grey, (Width - s.Width) / 2, 78 * _scale);
         }
     }
 
